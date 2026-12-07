@@ -52,11 +52,13 @@ class Climate(Input):
 class ReferenceInput(Climate):
     reference: Code
     wet_next: bool
+    probe_version: Code | None = None
 
 
 class WindowInput(Climate):
     sensor_ref: Code
     observed_at: AwareDatetime
+    probe_version: Code | None = None
 
 
 class WipeInput(Input):
@@ -73,6 +75,14 @@ class GateInput(Input):
     gate_state: GateState
     inspected_at: AwareDatetime
     head_ref: Code
+
+
+class ProbeSwitchInput(Input):
+    ref: Code
+    version: Code
+    calibration_offset_c: Temperature = 0
+    old_calibration_offset_c: Temperature | None = None
+    switched_at: AwareDatetime | None = None
 
 
 class OpeningInput(Input):

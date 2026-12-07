@@ -3,8 +3,10 @@ from fastapi import APIRouter, Depends
 
 from core.access import allow
 from core.db import transaction
-from domain import access_heads, opening_jobs, span_registry, transition_model, wipe_windows
-from domain.contracts import CheckInput, GateInput, OpeningInput, ReferenceInput, WindowInput, WipeInput
+from domain import access_heads, opening_jobs, probes, span_registry, transition_model, wipe_windows
+from domain.contracts import (
+    CheckInput, GateInput, OpeningInput, ProbeSwitchInput, ReferenceInput, WindowInput, WipeInput,
+)
 
 router = APIRouter(tags=["玻璃步桥除露与交班"])
 
@@ -16,10 +18,23 @@ def inventory(_actor=Depends(allow())):
 
 
 @router.post("/glass-spans/{code}/transition-history", status_code=201)
-def reference(code: str, body: ReferenceInput, _actor=Depends(allow("admin"))):
+def reference(code: str, body: ReferenceInput, actor=Depends(allow("admin"))):
     with transaction() as conn:
         span_registry.span(conn, code)
-        return transition_model.add_sample(conn, code, body)
+        probe = probes.for_reference(conn, code, body, actor["username"])
+        return transition_model.add_sample(conn, code, body, probe["probe_version"])
+
+
+@router.get("/glass-spans/{code}/probes")
+def probe_inventory(code: str, _actor=Depends(allow())):
+    with transaction() as conn:
+        return {"span": code, "probes": probes.inventory(conn, code)}
+
+
+@router.post("/glass-spans/{code}/probe-switch", status_code=201)
+def probe_switch(code: str, body: ProbeSwitchInput, actor=Depends(allow("admin"))):
+    with transaction() as conn:
+        return probes.switch(conn, code, body, actor["username"])
 
 
 @router.post("/span-checks", status_code=201)
@@ -34,13 +49,15 @@ def detail(code: str, _actor=Depends(allow())):
         conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
         wipe = wipe_windows.latest(conn, code)
         return {"check": span_registry.get(conn, code), "latest_window": span_registry.latest_window(conn, code),
-                "wipe": wipe, "heads": access_heads.current(conn, wipe), "opening": opening_jobs.report(conn, code)}
+                "probe": probes.active(conn, span_registry.get(conn, code)["span"]),
+                "wipe": wipe, "heads": access_heads.current(conn, wipe),
+                "risk": opening_jobs.risk(conn, code), "opening": opening_jobs.report(conn, code)}
 
 
 @router.post("/span-checks/{code}/window", status_code=201)
-def observe(code: str, body: WindowInput, _actor=Depends(allow("operator", "admin"))):
+def observe(code: str, body: WindowInput, actor=Depends(allow("operator", "admin"))):
     with transaction() as conn:
-        return span_registry.register_window(conn, code, body)
+        return span_registry.register_window(conn, code, body, actor["username"])
 
 
 @router.post("/span-checks/{code}/transition", status_code=202)

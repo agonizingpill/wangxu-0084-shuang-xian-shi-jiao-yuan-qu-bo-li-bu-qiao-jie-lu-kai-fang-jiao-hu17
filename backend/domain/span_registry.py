@@ -1,5 +1,6 @@
 """Reserve a deck section and pin each environment reading to its handoff window."""
 from core.errors import DomainError
+from domain import probes
 
 
 def span(conn, code, lock=False):
@@ -48,17 +49,23 @@ def latest_window(conn, code):
     ).fetchone()
 
 
-def register_window(conn, code, sample):
+def register_window(conn, code, sample, actor):
     check = editable(conn, code)
     previous = latest_window(conn, code)
     if not check["interval_start"] <= sample.observed_at < check["interval_end"]:
         raise DomainError(409, "Climate observation is outside the span check interval")
     if previous and sample.observed_at <= previous["observed_at"]:
         raise DomainError(409, "Field recapture must be later than the previous sensor reading")
+    probe = probes.for_reading(conn, check["span"], sample, actor)
+    if probe["retired_at"] is not None:
+        raise DomainError(
+            409,
+            "The probe version that recorded this reading has been retired; current risk uses the active probe only",
+        )
     return conn.execute(
         """
-        INSERT INTO field_humidity_windows(check_code,sensor_ref,observed_at,surface_c,ambient_c,dew_c,wind_mps,prior_wet)
-        VALUES (%s,%s,%s,%s,%s,%s,%s,%s) RETURNING *
+        INSERT INTO field_humidity_windows(check_code,sensor_ref,observed_at,surface_c,ambient_c,dew_c,wind_mps,prior_wet,probe_ref,probe_version)
+        VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING *
         """, (code, sample.sensor_ref, sample.observed_at, sample.surface_c, sample.ambient_c,
-              sample.dew_c, sample.wind_mps, sample.prior_wet),
+              sample.dew_c, sample.wind_mps, sample.prior_wet, probe["ref"], probe["probe_version"]),
     ).fetchone()

@@ -27,7 +27,16 @@ docker compose exec -T backend python -m scripts.seed_demo
 
 使用 `docker compose port gateway 80`、`GET /health`、`GET /openapi.json`。通过 `POST /auth/login` 的 `username`、`password` 获取 Bearer Token。演示账号 `admin`、`operator`、`viewer` 对应密码 `admin-wangxu-demo`、`operator-wangxu-demo`、`viewer-wangxu-demo`。
 
-`GET /glass-spans` 看片区； `POST /span-checks` 建窗，子路由 `/window` 和 `/transition` 登环境并提交模型。 `/wipe`、`/gate-heads` 写现场两类证据，再由管理员在 `/opening` 签放。 `GET /jobs/{id}` 与 `GET /span-checks/{code}` 查回执。
+`GET /glass-spans` 看片区； `POST /span-checks` 建窗，子路由 `/window` 和 `/transition` 登环境并提交模型。 `/wipe`、`/gate-heads` 写现场两类证据，再由管理员在 `/opening` 签放。 `GET /jobs/{id}` 与 `GET /span-checks/{code}` 查回执，后者含 `risk` 判读（`signable`、`stop`、`pending`、`signed`）。
+
+**探头版本与校准偏移。** `GET /glass-spans/{code}/probes` 查该段探头版本；`POST /glass-spans/{code}/probe-switch` 记录一次性换探头（`ref`、`version`、`calibration_offset_c`，可附旧探头 `old_calibration_offset_c`）。换探头后：
+
+- 历史参考窗按 `probe_version` 隔离，模型只用当前探头版本的归档；旧探头读数不能混入当前风险。
+- 旧版风险报告与排队中的任务立即失效，不能再用于签发。
+- 已经签发的开放单冻结当时概率与探头版本，换探头不回写。
+- 同一换探头请求重试是幂等的，第二次不同的换探头会被拒绝。
+
+报告中断后重试沿用同一任务（以 `check + 最新读数 + 探头版本` 去重），不会重复追加；完成后仍回到与当前读数匹配的那份结果。任一探头版本的历史样本不足两类各 12 条或缺少两种前置状态时模型拒算，`risk` 判为 `stop`。
 
 | 技术 | 职责 |
 |---|---|
@@ -39,7 +48,7 @@ docker compose exec -T backend python -m scripts.seed_demo
 
 `.env.example` 含端口、数据库、JWT、样例开关。初入 seed 可覆写 `DEMO_ADMIN_PASSWORD`、`DEMO_OPERATOR_PASSWORD`、`DEMO_VIEWER_PASSWORD`，关闭用 `SEED_DEMO=false`。本机在 `backend/` 安装依赖，设 `DATABASE_URL`、`REDIS_URL`、`JWT_SECRET`、`PROJECT_ID` 后分别运行 `uvicorn main:app` 和 `python -m core.queue_worker`。
 
-按当前已湿与否、表层和露点间距、气温和露点差、风速估计下一窗是否结露。适合同段历史的两个类别，输入不足拒算。现场开班还要求重擦后等待够时、复查无水痕、新气候并预测小于 0.45、双端开放。 `Side`、`GateState` 见 `backend/domain/contracts.py` 与迁移 020。MIT License，见 [LICENSE](LICENSE)。
+按当前已湿与否、表层和露点间距、气温和露点差、风速估计下一窗是否结露。适合同段历史的两个类别，输入不足拒算；历史窗必须与当前探头版本一致。现场开班还要求重擦后等待够时、复查无水痕、新气候并预测小于 0.45、双端开放。 `Side`、`GateState` 见 `backend/domain/contracts.py` 与迁移 020。MIT License，见 [LICENSE](LICENSE)。
 
 ## 目录结构
 
@@ -57,6 +66,7 @@ docker compose exec -T backend python -m scripts.seed_demo
 │   │   ├── routes.py            业务 API 的路由入口
 │   │   ├── span_registry.py     登记玻璃片区及观察指标
 │   │   ├── transition_model.py  根据条件估计结露状态转移
+│   │   ├── probes.py            一次性换探头版本、校准偏移与旧版报告失效
 │   │   ├── wipe_windows.py      记录擦拭及允许复查时窗
 │   │   ├── access_heads.py      核对东西桥头的现场开闭状态
 │   │   ├── tasks.py             为 worker 注册本项目的异步任务
